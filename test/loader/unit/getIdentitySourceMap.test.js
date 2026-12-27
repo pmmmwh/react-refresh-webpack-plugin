@@ -15,4 +15,20 @@ describe('getIdentitySourceMap', () => {
     const sourceMapConsumer = await new SourceMapConsumer(identityMap);
     expect(sourceMapConsumer.sourceContentFor(path)).toBe(source);
   });
+
+  it.each([
+    ['', ''],
+    ['a', 'AAAA'],
+    ['a\n', 'AAAA'],
+    ['a\nb', 'AAAA;AACA'],
+    ['a\n\nb\n', 'AAAA;AACA;AACA'],
+  ])('should map every line of %j that holds code', (source, mappings) => {
+    expect(getIdentitySourceMap(source, 'index.js')).toStrictEqual({
+      version: 3,
+      sources: ['index.js'],
+      names: [],
+      mappings,
+      sourcesContent: [source],
+    });
+  });
 });

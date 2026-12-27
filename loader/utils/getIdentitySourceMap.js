@@ -1,5 +1,3 @@
-const { SourceMapGenerator } = require('source-map');
-
 /**
  * Generates an identity source map from a source file.
  * @param {string} source The content of the source file.
@@ -7,24 +5,21 @@ const { SourceMapGenerator } = require('source-map');
  * @returns {import('source-map').RawSourceMap} The identity source map.
  */
 function getIdentitySourceMap(source, resourcePath) {
-  const sourceMap = new SourceMapGenerator();
-  sourceMap.setSourceContent(resourcePath, source);
+  // Each line maps its first column to the same line of the source:
+  // `AAAA` for the first one, then `AACA` (one original line further) for every other.
+  // The empty line after a final newline holds no code, so it gets no mapping.
+  let lineCount = source.length === 0 || source.endsWith('\n') ? 0 : 1;
+  for (let i = source.indexOf('\n'); i !== -1; i = source.indexOf('\n', i + 1)) {
+    lineCount++;
+  }
 
-  source.split('\n').forEach((_, index) => {
-    sourceMap.addMapping({
-      source: resourcePath,
-      original: {
-        line: index + 1,
-        column: 0,
-      },
-      generated: {
-        line: index + 1,
-        column: 0,
-      },
-    });
-  });
-
-  return sourceMap.toJSON();
+  return {
+    version: 3,
+    sources: [resourcePath],
+    names: [],
+    mappings: lineCount === 0 ? '' : 'AAAA' + ';AACA'.repeat(lineCount - 1),
+    sourcesContent: [source],
+  };
 }
 
 module.exports = getIdentitySourceMap;
