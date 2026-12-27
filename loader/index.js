@@ -12,9 +12,36 @@ const {
   getModuleSystem,
   getRefreshModuleRuntime,
   normalizeOptions,
+  shiftSourceMap,
   webpackGlobal,
 } = require('./utils');
 const schema = require('./options.json');
+
+/**
+ * @typedef {Object} RefreshRuntimes
+ * @property {Record<'cjs' | 'esm', string>} setup Code put before each module.
+ * @property {Record<'cjs' | 'esm', number>} setupLineCount Lines of `setup` plus its separator.
+ * @property {Map<string, string>} modules Code put after each module, by module system and `const`.
+ */
+
+/**
+ * The runtimes depend only on the module system and options,
+ * so they are built once per webpack `Template` instead of once per module.
+ * @type {WeakMap<object, RefreshRuntimes>}
+ */
+const runtimeCache = new WeakMap();
+
+/**
+ * @param {string} code The code to count lines in.
+ * @returns {number} The number of line breaks in the code.
+ */
+function countLineBreaks(code) {
+  let count = 0;
+  for (let i = code.indexOf('\n'); i !== -1; i = code.indexOf('\n', i + 1)) {
+    count++;
+  }
+  return count;
+}
 
 const RefreshRuntimePath = require
   .resolve('react-refresh')
@@ -44,15 +71,27 @@ function ReactRefreshLoader(source, inputSourceMap, meta) {
 
   const { ModuleFilenameHelpers, Template } = this._compiler.webpack || require('webpack');
 
-  const RefreshSetupRuntimes = {
-    cjs: Template.asString(
-      `${webpackGlobal}.$Refresh$.runtime = require('${RefreshRuntimePath}');`
-    ),
-    esm: Template.asString([
-      `import * as __react_refresh_runtime__ from '${RefreshRuntimePath}';`,
-      `${webpackGlobal}.$Refresh$.runtime = __react_refresh_runtime__;`,
-    ]),
-  };
+  let runtimes = runtimeCache.get(Template);
+  if (!runtimes) {
+    const setup = {
+      cjs: Template.asString(
+        `${webpackGlobal}.$Refresh$.runtime = require('${RefreshRuntimePath}');`
+      ),
+      esm: Template.asString([
+        `import * as __react_refresh_runtime__ from '${RefreshRuntimePath}';`,
+        `${webpackGlobal}.$Refresh$.runtime = __react_refresh_runtime__;`,
+      ]),
+    };
+    runtimes = {
+      setup,
+      setupLineCount: {
+        cjs: countLineBreaks(setup.cjs) + 2,
+        esm: countLineBreaks(setup.esm) + 2,
+      },
+      modules: new Map(),
+    };
+    runtimeCache.set(Template, runtimes);
+  }
 
   /**
    * @this {import('webpack').LoaderContext<import('./types').ReactRefreshLoaderOptions>}
@@ -64,16 +103,29 @@ function ReactRefreshLoader(source, inputSourceMap, meta) {
     /** @type {'esm' | 'cjs'} */
     const moduleSystem = await getModuleSystem.call(this, ModuleFilenameHelpers, options);
 
-    const RefreshSetupRuntime = RefreshSetupRuntimes[moduleSystem];
-    const RefreshModuleRuntime = getRefreshModuleRuntime(Template, {
-      const: options.const,
-      moduleSystem,
-    });
+    const RefreshSetupRuntime = runtimes.setup[moduleSystem];
+    const moduleRuntimeKey = `${moduleSystem}:${Boolean(options.const)}`;
+    let RefreshModuleRuntime = runtimes.modules.get(moduleRuntimeKey);
+    if (RefreshModuleRuntime === undefined) {
+      RefreshModuleRuntime = getRefreshModuleRuntime(Template, {
+        const: options.const,
+        moduleSystem,
+      });
+      runtimes.modules.set(moduleRuntimeKey, RefreshModuleRuntime);
+    }
 
     if (this.sourceMap) {
-      let originalSourceMap = inputSourceMap;
-      if (!originalSourceMap) {
-        originalSourceMap = getIdentitySourceMap(source, this.resourcePath);
+      const originalSourceMap = inputSourceMap || getIdentitySourceMap(source, this.resourcePath);
+
+      const shiftedSourceMap = shiftSourceMap(
+        originalSourceMap,
+        runtimes.setupLineCount[moduleSystem]
+      );
+      if (shiftedSourceMap !== undefined) {
+        return [
+          RefreshSetupRuntime + '\n\n' + source + '\n\n' + RefreshModuleRuntime,
+          shiftedSourceMap,
+        ];
       }
 
       return SourceMapConsumer.with(originalSourceMap, undefined, (consumer) => {
